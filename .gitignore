@@ -5,6 +5,8 @@ site/
 .next/
 out/
 node_modules/
+.vercel/
+.env*.local
 
 # Generated at pnpm build time (JSON API + provider logos)
 public/models.json

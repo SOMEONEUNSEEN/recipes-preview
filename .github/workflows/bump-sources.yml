@@ -1,6 +1,5 @@
 # Keep sources.lock.json pointed at the latest recipe content of each source
-# repo (vllm-project/vllm:recipes/, …). On a schedule — or on demand, or when a
-# source repo sends `repository_dispatch: recipes-updated` — re-resolve the
+# repo (vllm-project/vllm:recipes/, …). Only on manual request, re-resolve the
 # channel's refs; if a source's recipe directory changed (tree_sha), validate
 # the new content with the full JSON API build and commit the lock to main,
 # which Vercel deploys. A failing validation leaves the lock (and the site) on
@@ -8,15 +7,11 @@
 name: Bump recipe sources
 
 on:
-  schedule:
-    - cron: "*/20 * * * *"
   workflow_dispatch:
     inputs:
       channel:
         description: "sources.yaml channel to bump"
         default: latest
-  repository_dispatch:
-    types: [recipes-updated]
 
 concurrency:
   group: bump-sources
@@ -33,6 +28,7 @@ env:
 
 jobs:
   bump:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # Rulesets restrict updates to every branch but preview/**, and GitHub

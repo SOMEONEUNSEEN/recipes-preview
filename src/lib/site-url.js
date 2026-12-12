@@ -1,11 +1,11 @@
 // Canonical site URL used for metadataBase, sitemap, robots, JSON-LD, OG.
 //
-// On Vercel, `VERCEL_URL` is set in BOTH production and preview, and it's
-// always the unique per-deploy hostname (vllm-recipes-XXX.vercel.app), never
-// the prod alias. So we only honour it on preview — on prod we use the
-// hardcoded canonical domain unless `NEXT_PUBLIC_SITE_URL` overrides it.
+// Vercel supplies the production alias even on previews. Keep preview links
+// on the exact deployment, including Markdown and JSON links on the API page.
+const host = process.env.VERCEL_ENV === "production"
+  ? process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL
+  : process.env.VERCEL_URL;
+
 export const siteUrl =
   process.env.NEXT_PUBLIC_SITE_URL ||
-  (process.env.VERCEL_ENV === "preview" && process.env.VERCEL_URL
-    ? `https://${process.env.VERCEL_URL}`
-    : "https://recipes.vllm.ai");
+  (host ? `https://${host}` : "https://recipes.vllm.ai");

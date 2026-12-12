@@ -1,5 +1,9 @@
 # [vLLM Recipes](https://recipes.vllm.ai/)
 
+> **Personal preview repository** · [Vercel 部署和预览指南](PREVIEW.md) · [手动预览 Ascend PR](https://github.com/SOMEONEUNSEEN/recipes-preview/actions/workflows/preview-prs.yml)
+>
+> This independent copy tracks [vllm-project/recipes](https://github.com/vllm-project/recipes). To contribute upstream, use the [GitHub fork](https://github.com/SOMEONEUNSEEN/recipes).
+
 This repo intends to host community maintained common recipes to run vLLM answering the question:
 **How do I run model X on hardware Y for task Z?**
 

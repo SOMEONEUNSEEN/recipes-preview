@@ -11,9 +11,8 @@
  * (what the source repo dispatches on each PR event) only those PRs are handled,
  * and a closed PR's branch is deleted. Without it, every open PR carrying
  * `--label` gets a branch, and branches of closed or unlabeled PRs are deleted.
- * A branch is rewritten only when the PR's recipe directory (tree_sha) changed.
- * The source repo links the preview from its PR:
- *   https://vllm-recipes-git-preview-<source>-pr-<N>-inferact-inc.vercel.app
+ * Use --refresh with --pr to rebuild against the current renderer even if
+ * the PR's recipe directory (tree_sha) has not changed.
  *
  * Only the PR's commit and tree ids are handled here; nothing from the PR is
  * run. Needs GITHUB_TOKEN and a checkout that can push to this repository.
@@ -33,7 +32,7 @@ if (!source) {
 const label = args.label || "recipe";
 const max = Number(args.max || 20);
 const dryRun = Boolean(args["dry-run"]);
-const selfRepo = process.env.GITHUB_REPOSITORY || "vllm-project/recipes";
+const selfRepo = process.env.GITHUB_REPOSITORY || "SOMEONEUNSEEN/recipes-preview";
 const prefix = `preview/${source}-pr-`;
 const MARKER = path.join(ROOT, "public", "preview.json");
 
@@ -74,10 +73,14 @@ async function recipeTree(sha) {
   return entries.find((e) => e.name === path.posix.basename(subPath) && e.type === "dir")?.sha || null;
 }
 
-async function previewedTree(branch) {
+async function previewedTree(branch, pr) {
   const marker = await gh(`/repos/${selfRepo}/contents/public/preview.json?ref=${encodeURIComponent(branch)}`,
     { raw: true, allow404: true });
-  return marker ? JSON.parse(marker).tree_sha : null;
+  const preview = marker && JSON.parse(marker);
+  if (preview?.repo !== spec.repo || preview.pr !== pr) {
+    throw new Error(`Refusing to overwrite ${branch} without its matching preview marker`);
+  }
+  return preview.tree_sha;
 }
 
 const base = git("rev-parse", "HEAD");
@@ -105,6 +108,8 @@ const existing = new Set(
 const MAX_PRS = 10;
 const prArgs = args.pr ? String(args.pr).split(",") : null;
 const only = prArgs ? [...new Set(prArgs.map(Number))] : null;
+const refresh = Boolean(args.refresh);
+if (refresh && !only) throw new Error("--refresh requires --pr");
 if (prArgs && (only.length > MAX_PRS || !prArgs.every((n) => /^\d{1,7}$/.test(n)))) {
   throw new Error(`--pr takes up to ${MAX_PRS} PR numbers, got "${args.pr}"`);
 }
@@ -114,6 +119,10 @@ let rebuilt = 0;
 
 for (const pr of wanted) {
   const pull = await gh(`/repos/${spec.repo}/pulls/${pr}`);
+  const previousTree = existing.has(pr) ? await previewedTree(`${prefix}${pr}`, pr) : null;
+  if (refresh && pull.state !== "open") {
+    throw new Error(`#${pr} is closed. Choose an open PR to refresh.`);
+  }
   if (pull.state !== "open") {
     keep.delete(pr);
     if (!existing.has(pr)) {
@@ -127,11 +136,12 @@ for (const pr of wanted) {
   const sha = pull.head.sha;
   const treeSha = await recipeTree(sha);
   if (!treeSha) {
+    if (refresh) throw new Error(`#${pr} has no ${subPath}/ directory at ${sha}`);
     console.log(`  - #${pr}: no ${subPath}/ at ${sha.slice(0, 12)}`);
     keep.delete(pr);
     continue;
   }
-  if (existing.has(pr) && await previewedTree(`${prefix}${pr}`) === treeSha) {
+  if (!refresh && previousTree === treeSha) {
     console.log(`  ✓ #${pr}: ${subPath}/ unchanged`);
     continue;
   }

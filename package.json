@@ -2,6 +2,7 @@
   "name": "vllm-recipes",
   "version": "0.1.0",
   "private": true,
+  "engines": { "node": "22.x" },
   "packageManager": "pnpm@10.24.0",
   "scripts": {
     "dev": "node scripts/sync-sources.mjs && node scripts/assemble-content.mjs && next dev",
