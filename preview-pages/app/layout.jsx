@@ -3,7 +3,7 @@ import { THEME_SCRIPT } from "@/lib/theme";
 
 export const metadata = {
   title: "vLLM Recipes · Version preview",
-  description: "Browse deployment recipes and compare configurations between vLLM releases.",
+  description: "Compare Ascend recipe versions with a shared vLLM main source.",
   robots: { index: false, follow: false },
 };
 

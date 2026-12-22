@@ -1,6 +1,10 @@
 import catalog from "./generated/catalog.json";
 
 export const { base, channels, revisions } = catalog;
+export const versions = ["latest", ...Object.keys(channels)];
+export const revisionHistory = Object.keys(revisions)
+  .filter(id => id !== "latest")
+  .sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
 export const pathFor = (id, model) => `${base}/v/${id}/${model ? model + "/" : ""}`;
 export const resolveId = id => Object.hasOwn(channels, id) ? channels[id] : id;
 
