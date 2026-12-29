@@ -3,6 +3,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { loadRevision } from "../scripts/lib/release-policy.mjs";
 import { matchesSource, sourceVersions } from "../scripts/lib/source-versions.mjs";
+import { openHistory, buildHistory } from "./history.mjs";
 
 const root = "preview-pages/public";
 const catalog = JSON.parse(fs.readFileSync("versions/catalog.json"));
@@ -21,35 +22,34 @@ const inputs = ["latest", ...Object.keys(catalog.revisions)];
 const base = "/recipes-preview";
 const write = (file, data) => fs.writeFileSync(file, JSON.stringify(data) + "\n");
 
-fs.mkdirSync(root, { recursive: true });
+const history = openHistory(catalog);
+fs.rmSync(root + "/data", { recursive: true, force: true });
+fs.mkdirSync(root + "/data", { recursive: true });
 fs.mkdirSync("preview-pages/generated", { recursive: true });
 for (const id of inputs) {
   const release = id === "latest" ? null : loadRevision(catalog, id);
-  if (release) {
-    // A shared client bundle is safe only while all renderers have identical
-    // command code, strategies and vocabulary. Fail before uploading on drift.
-    // The original pilot and the reviewed UI-only update have identical
-    // command logic. Keep checking all files against that exact update.
-    const renderer = release.manifest.renderer === "72d0eef79d8a5e40cf1519651b45fafa6bcc8fe7"
-      ? "e754929618cec798c7ab42acfb0fa88ad215f705" : release.manifest.renderer;
-    execFileSync("git", ["diff", "--exit-code", renderer, "--",
+  const historical = Object.hasOwn(history.revisions, id);
+  const cwd = historical ? history.cwd : process.cwd();
+  if (release && !historical) {
+    // Only share the current client when its command code and vocabulary match.
+    execFileSync("git", ["diff", "--exit-code", release.manifest.renderer, "--",
       "src", "scripts/assemble-content.mjs", "scripts/build-recipes-api.mjs",
-      "strategies", "kv_store", "taxonomy.yaml", "platforms.yaml", "pnpm-lock.yaml",
-      ":(exclude)src/lib/version-catalog.js"], { stdio: "inherit" });
+      "strategies", "kv_store", "taxonomy.yaml", "platforms.yaml", "pnpm-lock.yaml"], { stdio: "inherit" });
   }
   const env = { ...process.env, CI: "true" };
   for (const key of Object.keys(env)) if (key.startsWith("RECIPES_")) delete env[key];
   env.RECIPES_SOURCES = path.resolve(release?.dir ?? ".", "sources.yaml");
   env.RECIPES_CHANNEL = id;
   env.RECIPES_HIDDEN = release?.manifest.excluded.join(",") || "";
-  env.RECIPES_PUBLIC_DIR = path.resolve(".releases", "api", id);
-  const run = (...args) => execFileSync(process.execPath, args, { stdio: "inherit", env });
+  env.RECIPES_PUBLIC_DIR = path.join(cwd, ".releases", "api", id);
+  const run = (...args) => execFileSync(process.execPath, args, { cwd, stdio: "inherit", env });
   run("scripts/sync-sources.mjs");
   run("scripts/assemble-content.mjs", "--strict");
-  env.RECIPES_CONTENT_DIR = path.resolve(".content", id);
+  env.RECIPES_CONTENT_DIR = path.join(cwd, ".content", id);
   run("scripts/build-recipes-api.mjs");
   run("preview-pages/export-data.mjs", id);
-  const summary = JSON.parse(fs.readFileSync(`preview-pages/generated/${id}.json`));
+  if (historical) fs.renameSync(path.join(cwd, root, "data", id), path.join(root, "data", id));
+  const summary = JSON.parse(fs.readFileSync(path.join(cwd, "preview-pages/generated", id + ".json")));
   const sources = release?.lock[id] || JSON.parse(fs.readFileSync("sources.lock.json")).latest;
   const manifest = { ...release?.manifest, id, sources, ...summary };
   write(`${root}/data/${id}/manifest.json`, manifest);
@@ -66,3 +66,4 @@ for (const name of ["platform-logos", "providers", "vLLM-Full-Logo.png"]) {
 const directory = { preview: true, base, channels, revisions };
 write(root + "/versions.json", directory);
 write("preview-pages/generated/catalog.json", directory);
+buildHistory(history);

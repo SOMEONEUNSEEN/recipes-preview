@@ -1,22 +1,24 @@
 "use client";
 
-import { useState, useMemo, useCallback, useEffect, useId, useRef } from "react";
+import { Component, useState, useMemo, useCallback, useEffect, useId, useRef } from "react";
+import { AscendMountConflictError } from "@/lib/ascend-docker";
 import { createPortal } from "react-dom";
 import { track } from "@vercel/analytics";
 import { useSearchParams } from "next/navigation";
 import { changesPoolSelection, replaceQuery } from "@/lib/url-state";
 import { Copy, Check, Terminal, Gauge, Sparkles, ChevronDown, Package, Info, Zap, Globe, Wrench, Brain, ExternalLink } from "lucide-react";
 import { checkpointLink } from "@/lib/checkpoint-link";
+import { brandsLabel, hiddenTwinVariants, variantDisplay, isUncoveredHardware, recipeCoverage, uncoveredHardwareReason } from "@/lib/recipe-coverage";
 import { formatInstanceTopology } from "@/lib/instance-topology";
 import { HuggingFaceIcon, ModelScopeIcon } from "@/components/icons/PlatformLogos";
-import { hubPipInstall, maxVersion, resolveInstall, nvidiaNightlyPipInstall, isFeatureAllowedForVariant, restoreVariantDefaults, FEATURE_MUTEX, hardwareInstall, hwPipOverride, multiNodeFloor, resolveCommand, recommendStrategy, isPrecisionCompatible, acceleratorUnit, isHardwareSupported, isVariantHardwareSupported, fitsSingleNode, isHardwareScalable, isKvStoreBrandSupported, variantRunsOnHardware, variantVramMinimumGb, pickFittingVariant, pickLinkedVariant, nodeCountForStrategyPick, pickDefaultHardware, resolveSingleNodeTp, lastIntFlag, computeDockerMeta, dockerMetaForDevices, cu129DockerImage, LAST_CU129_RELEASE, buildDockerRun, effectivePdPreset, resolveOmniCommand, pdPoolModes, pdPcpDeployment, pdLayoutRouters, pdPoolDefaultNodes, fixedPdRoleMode, pdRoleParallelism, defaultModeFor, isModeSupported, isModeAllowedForVariant, resolveModeKey, isFeatureAllowedForStrategy, isFeatureSupportedOnHardware, isKvOffloadAllowedForStrategy, isKvOffloadSupportedForRecipe, isKvOffloadBrandSupported, isKvOffloadInstallable, isPipInstallAvailable, kvOffloadInstallSteps, resolveKvOffloadOption, strategyAllowsKvOffload, MAX_NODES, nodesForStrategy, isStrategyReachable, isStrategySupportedOnHardware, effectiveCompatibleStrategies, needsMultiNode, multiNodeUnavailable, resolveFrontend, isFrontendSupported, isDynamoSupportedOnHardware, smgUnsupportedReason, pdConnectorUnavailableReason, ascendPdUnavailableReason } from "@/lib/command-synthesis";
+import { hubPipInstall, maxVersion, resolveInstall, nvidiaNightlyPipInstall, isFeatureAllowedForVariant, restoreVariantDefaults, FEATURE_MUTEX, hardwareInstall, hwPipOverride, multiNodeFloor, resolveCommand, recommendStrategy, isPrecisionCompatible, acceleratorUnit, isHardwareSupported, isVariantHardwareSupported, fitsSingleNode, isHardwareScalable, isKvStoreBrandSupported, variantRunsOnHardware, variantVramMinimumGb, variantUnavailableReason, pickFittingVariant, pickLinkedVariant, presetVariantKey, nodeCountForSelectionChange, nodeCountForStrategyPick, pickDefaultHardware, resolveSingleNodeTp, lastIntFlag, computeDockerMeta, dockerMetaForDevices, cu129DockerImage, LAST_CU129_RELEASE, buildDockerRun, effectivePdPreset, resolveOmniCommand, pdPoolModes, pdPcpDeployment, pdLayoutRouters, pdPoolDefaultNodes, fixedPdRoleMode, pdRoleParallelism, defaultModeFor, isModeSupported, isModeAllowedForVariant, resolveModeKey, isFeatureAllowedForStrategy, isFeatureSupportedOnHardware, isKvOffloadAllowedForStrategy, isKvOffloadSupportedForRecipe, isKvOffloadBrandSupported, isKvOffloadInstallable, isPipInstallAvailable, kvOffloadInstallSteps, resolveKvOffloadOption, strategyAllowsKvOffload, MAX_NODES, nodesForStrategy, isStrategyReachable, isStrategySupportedOnHardware, effectiveCompatibleStrategies, needsMultiNode, multiNodeUnavailable, resolveFrontend, isFrontendSupported, isDynamoSupportedOnHardware, smgUnsupportedReason, pdConnectorUnavailableReason, ascendPdUnavailableReason } from "@/lib/command-synthesis";
 import { envToExports } from "@/lib/env-format";
 import { resolveOmniTasks, resolveOmniTaskForHardware } from "@/lib/omni-tasks";
 import { effectivePreset, isAscendPoolOption, matchingPoolPresets, matchingPresets, poolPresetForSelection, presetPoints, presetSelect, resolvePresetKey, strategySelectionUpdate, withPreset } from "@/lib/recipe-presets";
 import { applyBuilderQueryUpdates, pdInstanceIndex } from "@/lib/selection-params";
 import { release } from "@/lib/version-selection";
 import { pdInstanceTransfer, pdNodeHost } from "@/lib/pd-instances";
-import { requestedPoolPreset, resolveSelection } from "@/lib/recipe-render";
+import { presetNodeHint, requestedPoolPreset, resolveLinkedSelection, resolveSelection } from "@/lib/recipe-render";
 import { copySelectionMarkdown, selectionUrls } from "@/lib/recipe-markdown";
 import { poolClients, resolveClientModelId, resolveClientTarget } from "@/lib/recipe-clients";
 import { poolConfigView, poolProcessDescription, poolStageTabs } from "@/lib/pool-stage-view";
@@ -366,8 +368,60 @@ function hardwareSelectorLabel(selector, profiles) {
   return profiles?.[selector]?.display_name || selector;
 }
 
-export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = [] }) {
+// Docker commands are assembled inside the individual command blocks. Keep
+// the configuration controls available if a selection has conflicting mounts.
+class AscendCommandBoundary extends Component {
+  state = { error: null };
+
+  static getDerivedStateFromError(error) {
+    if (!(error instanceof AscendMountConflictError)) throw error;
+    return { error };
+  }
+
+  componentDidUpdate(previous, previousState) {
+    if (previousState.error && previous.selection !== this.props.selection) this.setState({ error: null });
+  }
+
+  render() {
+    return this.state.error
+      ? <p role="alert" className="px-4 py-5 text-sm text-amber-600">{this.state.error.message}</p>
+      : this.props.children;
+  }
+}
+
+export function CommandBuilder(props) {
   const searchParams = useSearchParams();
+  const { recipe, strategies, taxonomy } = props;
+  const initial = useMemo(() => resolveLinkedSelection(recipe, searchParams, strategies, taxonomy.hardware_profiles),
+    [recipe, searchParams, strategies, taxonomy]);
+  if (initial.error) return <UnsupportedSelection recipe={recipe} error={initial.error} />;
+  return <Builder {...props} initial={initial} searchParams={searchParams} />;
+}
+
+function UnsupportedSelection({ recipe, error }) {
+  useEffect(() => { publishSelection(null); }, []);
+  return (
+    <div className="rounded-xl border border-border p-4 text-sm space-y-3">
+      <p role="alert">{error.message}</p>
+      {error.supported_variants.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          Choose a variant for {error.hardware}
+          {error.supported_variants.map((key) => (
+            <a key={key} href={`?${new URLSearchParams({ hardware: error.hardware, variant: key })}#recipe-builder`}
+              className="rounded-lg border border-border px-2.5 py-1.5 text-xs font-semibold hover:border-vllm-blue">
+              {recipe.variants[key]?.label || key}
+            </a>
+          ))}
+        </div>
+      )}
+      <a href={`/${recipe.hf_id}#recipe-builder`} className="inline-block text-xs text-vllm-blue hover:underline">
+        Open the recipe defaults
+      </a>
+    </div>
+  );
+}
+
+function Builder({ recipe, strategies, taxonomy, initial, searchParams, contextNotes = [] }) {
 
   // ── Omni tasks ── resolved from the recipe (catalog lookup); declared up here
   // because both the omni and non-omni return paths reference these hooks.
@@ -375,9 +429,10 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
 
   // ── State ──
   const variantChosen = useRef(Boolean(searchParams.get("variant")));
-  const [variant, setVariant] = useState(() => pickLinkedVariant(
-    recipe, searchParams.get("variant"), searchParams.get("hardware"), taxonomy.hardware_profiles, searchParams.get("preset"),
-  ));
+  const requestedHwId = searchParams.get("hardware");
+  const [variant, setVariant] = useState(initial.variantKey);
+  const [hwId, setHwId] = useState(initial.hwId);
+  const scopedVariants = recipe.meta?.supported_variants?.[hwId];
   const [frontend, setFrontend] = useState(() =>
     resolveFrontend(recipe, searchParams.get("frontend") || undefined, taxonomy)
   );
@@ -397,26 +452,6 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
     return omniTasks[0]?.key || "";
   });
 
-  // Compute default hardware: URL param > stored preference (if compatible) > smallest compatible profile
-  // Smart default hardware: picks a profile compatible with the URL's variant
-  // (respecting both VRAM and precision constraints — e.g., NVFP4 → B200).
-  const defaultHw = useMemo(() => {
-    const urlVariant = searchParams.get("variant") || "default";
-    const v = recipe.variants?.[urlVariant] || recipe.variants?.default || {};
-    return pickDefaultHardware(taxonomy.hardware_profiles, v, recipe);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [recipe, taxonomy]);
-
-  const requestedHwId = searchParams.get("hardware");
-  const requestedVariant = recipe.variants?.[variant] || recipe.variants?.default || {};
-  const requestedHwProfile = taxonomy.hardware_profiles?.[requestedHwId] || {};
-  const requestedHwAllowed = requestedHwId
-    && taxonomy.hardware_profiles?.[requestedHwId]
-    && (!requestedHwProfile.restricted || requestedHwId in (recipe.meta?.hardware || {}))
-    && isPrecisionCompatible(requestedHwProfile, requestedVariant)
-    && isHardwareSupported(recipe, requestedHwId)
-    && isVariantHardwareSupported(requestedVariant, requestedHwId, requestedHwProfile);
-  const [hwId, setHwId] = useState(requestedHwAllowed ? requestedHwId : defaultHw);
   const linkedPool = requestedPoolPreset(recipe, hwId, variant, searchParams.get("kv_offload"), searchParams.get("preset"), searchParams.get("strategy"));
   const hwIdRef = useRef(hwId);
   hwIdRef.current = hwId;
@@ -439,6 +474,7 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
     // browser has used a different configuration on the same revision.
     const prefs = release ? {} : loadPreferences();
     let restoredFitsHw = null;
+    let restoredVariant = variant;
     // Everything this mount changes away from what the URL says goes back into
     // the URL in one replace at the end, so the address bar reproduces the
     // page: a link copied from it (and its `.md` twin an agent reads) renders
@@ -449,19 +485,37 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
     const setParam = (key, value) => (value ? sp.set(key, value) : sp.delete(key));
     // Variant restrictions beat an incompatible hardware query parameter.
     if (requestedHwId && requestedHwId !== hwId) setParam("hardware", hwId);
-    if (!searchParams.get("hardware") && prefs.hardware) {
-      const v = recipe.variants?.[variant] || recipe.variants?.default || {};
+    const linkedPreset = initial.preset;
+    // Baseline removes the preset, so pin the pair a preset-only link chose.
+    if (linkedPreset) {
+      setParam("hardware", hwId);
+      setParam("variant", variant);
+    }
+    if (!requestedHwId && !linkedPreset && prefs.hardware && Object.hasOwn(taxonomy.hardware_profiles, prefs.hardware)) {
       const prefProfile = taxonomy.hardware_profiles?.[prefs.hardware];
+      const scopedPreference = scopedVariants || recipe.meta?.supported_variants?.[prefs.hardware];
+      const candidate = scopedPreference && !variantChosen.current
+        ? pickLinkedVariant(recipe, null, prefs.hardware, taxonomy.hardware_profiles) : variant;
+      const v = recipe.variants?.[candidate] || recipe.variants?.default || {};
       // Mirror the picker filter: a `restricted` profile (DGX Station, TPU)
       // only applies to recipes that explicitly declare it in `meta.hardware`.
       // Without this, selecting DGX on one recipe would leak into the global
       // preference and leave every other recipe with no rendered pill selected.
       const declaredHere = prefs.hardware in (recipe.meta?.hardware || {});
       const restrictedElsewhere = prefProfile?.restricted && !declaredHere;
-      if (prefProfile?.brand === "NVIDIA" && !restrictedElsewhere && isPrecisionCompatible(prefProfile, v) && isHardwareSupported(recipe, prefs.hardware) && isVariantHardwareSupported(v, prefs.hardware, prefProfile)) {
+      const compatible = scopedPreference
+        ? !variantUnavailableReason(recipe, candidate, prefs.hardware, prefProfile)
+        : isPrecisionCompatible(prefProfile, v) && isHardwareSupported(recipe, prefs.hardware) && isVariantHardwareSupported(v, prefs.hardware, prefProfile);
+      if (prefProfile?.brand === "NVIDIA" && !restrictedElsewhere && compatible) {
         setHwId(prefs.hardware);
         setParam("hardware", prefs.hardware);
         restoredFitsHw = prefProfile;
+        if (candidate !== variant) {
+          restoredVariant = candidate;
+          setVariant(candidate);
+          if (!searchParams.has("features")) setFeatures(defaultFeaturesFor(prefs.hardware, candidate));
+          if (!searchParams.has("fmode")) setFeatureModes(variantDefaultModes(candidate, prefs.hardware));
+        }
       }
     }
     // The hardware this mount settles on (URL > restored pref > default).
@@ -469,11 +523,11 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
 
     const rs = release ? {} : loadRecipeState(recipe.hf_id);
     if (!searchParams.get("frontend") && rs.frontend && taxonomy.frontends?.[rs.frontend]) {
-      const f = resolveFrontend(recipe, rs.frontend, taxonomy);
+      const f = resolveFrontend(recipe, rs.frontend, taxonomy, recipe.meta?.supported_variants?.[resolvedHwId] ? recipe.variants[restoredVariant] : undefined);
       setFrontend(f);
       if (f !== resolveFrontend(recipe, null, taxonomy)) setParam("frontend", f);
     }
-    if (!linkedPool && !searchParams.get("strategy") && rs.strategy &&
+    if (!linkedPool && !linkedPreset?.strategy && !searchParams.get("strategy") && rs.strategy &&
         effectiveCompatibleStrategies(recipe).includes(rs.strategy) &&
         strategies[rs.strategy]?.deploy_type !== "kv_store_lb") {
       setStrategyOverride(rs.strategy);
@@ -484,7 +538,7 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
       const restored = rs.features.filter((f) => recipeFeatures.includes(f));
       setFeatures(restored);
       // Empty when they match this hardware's defaults, like the pills write it.
-      setParam("features", featuresToUrl(restored, resolvedHwId, variant));
+      setParam("features", featuresToUrl(restored, resolvedHwId, restoredVariant));
     }
     // The non-scalable fixups below see the hardware this mount settles on.
     const resolvedHw = taxonomy.hardware_profiles?.[resolvedHwId];
@@ -499,7 +553,7 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
         (taxonomy.kv_offload?.[rs.kvOffload] ||
           (strategies[rs.kvOffload]?.deploy_type === "kv_store_lb" &&
             resolvedScalable && isKvStoreBrandSupported(resolvedHw) && isKvStoreSupported(rs.kvOffload, resolvedHwId)))) {
-      const savedPool = restorePoolPreference(recipe, resolvedHwId, variant, searchParams, rs);
+      const savedPool = restorePoolPreference(recipe, resolvedHwId, restoredVariant, searchParams, rs);
       const pool = recipe.presets?.[savedPool];
       const nodesAllowPool = !pool?.single_engine_pool || !searchParams.has("nodes") || nodeCount === 1;
       if ((pool && nodesAllowPool) || !isAscendPoolOption(rs.kvOffload)) {
@@ -532,10 +586,10 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
     // variant that doesn't fit, fall to the largest variant that does. URL
     // ?variant= still wins.
     if (!searchParams.get("variant") && resolvedHw && !resolvedScalable) {
-      const v = recipe.variants?.[variant] || recipe.variants?.default || {};
+      const v = recipe.variants?.[restoredVariant] || recipe.variants?.default || {};
       if (!fitsSingleNode(resolvedHw, v, resolvedHwId)) {
         const fitting = pickFittingVariant(recipe, resolvedHw, resolvedHwId);
-        if (fitting && fitting !== variant) setVariant(fitting);
+        if (fitting && fitting !== restoredVariant) setVariant(fitting);
       }
     }
     // Nodes: prefer the saved value; otherwise auto-bump if the resolved
@@ -543,9 +597,9 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
     // hardware never bumps — it's locked to one node.
     if (!searchParams.has("nodes") && recipe.presets?.[restoredPool]?.single_engine_pool) {
       setNodeCount(1);
-    } else if (!searchParams.get("nodes") && supportsMultiNode && resolvedScalable) {
+    } else if (!searchParams.get("nodes") && initial.nodes == null && supportsMultiNode && resolvedScalable) {
       const saved = parseInt(rs.nodes, 10);
-      const v = recipe.variants?.[variant] || recipe.variants?.default || {};
+      const v = recipe.variants?.[restoredVariant] || recipe.variants?.default || {};
       const multi = resolvedHw && needsMultiNode(recipe, strategies, resolvedHw, v, resolvedHwId);
       // Never restore below the strategy_min_gpus floor of the strategy this
       // mount settles on (K3 on H100, K3.1 on TPU): a saved or generic 2-node
@@ -579,7 +633,7 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
   const [nodeCount, setNodeCount] = useState(() => {
     if (!supportsMultiNode) return 1;
     if (!searchParams.has("nodes") && recipe.presets?.[linkedPool]?.single_engine_pool) return 1;
-    const initialHwId = searchParams.get("hardware") || defaultHw;
+    const initialHwId = recipe.meta?.supported_variants ? initial.hwId : (requestedHwId || initial.hwId);
     const initialHw = taxonomy.hardware_profiles?.[initialHwId];
     // Non-scalable hardware (single-GPU workstation) is single-node by
     // definition — ignore any ?nodes= pin.
@@ -590,7 +644,7 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
     // pill is disabled there.
     const v = recipe.variants?.[variant] || recipe.variants?.default || {};
     const multi = initialHw && needsMultiNode(recipe, strategies, initialHw, v, initialHwId);
-    const urlN = searchParams.get("nodes");
+    const urlN = searchParams.get("nodes") || initial.nodes;
     if (urlN) {
       const n = parseInt(urlN, 10);
       if (n === 1 && multi) return 2;
@@ -732,7 +786,7 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
     // A kv_store id in ?strategy= must never become the serving strategy —
     // Mooncake selection travels in ?kv_offload= instead.
     const preset = recipe.presets?.[presetPick];
-    const s = searchParams.get("strategy") || (isAscendPoolOption(preset?.select?.kv_offload) ? preset.strategy : "");
+    const s = searchParams.get("strategy") || (scopedVariants || isAscendPoolOption(preset?.select?.kv_offload) ? preset?.strategy || "" : "");
     return strategies[s]?.deploy_type === "kv_store_lb" ? "" : s;
   });
   // KV offload: "" = off, a taxonomy option key ("simple"/"lmcache") whose
@@ -815,12 +869,12 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
   // the variant owns model_id (the served checkpoint), the mode owns args (the
   // --speculative-config) — while letting a checkpoint pick its natural method.
   const variantDefaultModes = useCallback(
-    (variantKey) => {
+    (variantKey, hardware = hwId) => {
       const v = recipe.variants?.[variantKey] || recipe.variants?.default || {};
-      const hp = taxonomy.hardware_profiles?.[hwId];
+      const hp = taxonomy.hardware_profiles?.[hardware];
       const out = {};
       for (const k of featuredModeKeys) {
-        out[k] = resolveModeKey(recipe.features[k], k, v, variantKey, hp, hwId, undefined);
+        out[k] = resolveModeKey(recipe.features[k], k, v, variantKey, hp, hardware, undefined);
       }
       return out;
     },
@@ -949,6 +1003,7 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
 
   const hub = taxonomy.model_hubs?.[currentVariant.hub];
   const variantLink = checkpointLink(recipe, currentVariant, taxonomy);
+  const coverage = useMemo(() => recipeCoverage(recipe, taxonomy), [recipe, taxonomy]);
 
   // All hardware profiles grouped by brand, sorted by architectural generation
   // within brand (oldest → newest; matches the semianalysis GPU timeline).
@@ -994,6 +1049,13 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
   }, [taxonomy]);
 
   const hwProfile = taxonomy.hardware_profiles?.[hwId] || {};
+  // A generic variant and its source show as one pill: whichever runs here.
+  // A generic variant and its source read the same (variantDisplay).
+  const currentVariantDescription = variantDisplay(recipe, variant).description;
+  const hiddenVariants = useMemo(
+    () => hiddenTwinVariants(recipe, (v) => variantRunsOnHardware(hwProfile, v, hwId)),
+    [recipe, hwProfile, hwId],
+  );
   // The features the command actually carries: a pick stays in `features` across
   // a hardware switch (its pill is struck through and comes back on return), but
   // notes, the method row and the troubleshooting match must treat it as off.
@@ -1373,7 +1435,8 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
         if (error instanceof RangeError && /^(PCP |Instance topology: |single_engine_pool\b)/.test(error.message)) {
           return { result: { deployType: strategies[activeStrategy]?.deploy_type, nodeCount, deploymentError: error.message, preset: failedPreset } };
         }
-        if (!(error instanceof RangeError) || !/^(PD |pd_launch\b)/.test(error.message)) throw error;
+        const pdError = error instanceof RangeError && /^(PD |pd_launch\b)/.test(error.message);
+        if (!pdError && !(error instanceof AscendMountConflictError)) throw error;
         return { result: { deployType: "pd_cluster", nodeCount, prefill: {}, decode: {}, router: {},
           pdRouter: workerRouter, orchestrator: workerRouter === "ascend" ? "ascend-proxy" : workerRouter,
           deploymentError: error.message,
@@ -1540,7 +1603,7 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
         sp.delete("pool_mode");
         setPoolMode("existing");
       }
-      if (applyBuilderQueryUpdates(sp, updates, recommended, selectionRef.current.strategy)) {
+      if (applyBuilderQueryUpdates(sp, updates, recommended, selectionRef.current.strategy, !!recipe.meta?.supported_variants)) {
         setPdInstancePicks({});
         setPdPrefillRank(0);
         setPdDecodeRank(0);
@@ -1549,7 +1612,7 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
       pendingQs.current = qs;
       replaceQuery(qs);
     },
-    [searchParams, recommended]
+    [searchParams, recommended, recipe]
   );
 
   // Keep a stale link's explanation visible after its corrected count and
@@ -1598,8 +1661,18 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
     syncUrl({ task: key === defaultKey ? "" : key });
   };
 
+  // Preset scope, PD layout and KV changes already have their own handlers.
+  // Only drop a frontend when the destination checkpoint excludes it.
+  const resetUnsupportedFrontend = (v) => {
+    if (isFrontendSupported(recipe, frontend, v)) return;
+    setFrontend(resolveFrontend(recipe, null, taxonomy, v));
+    saveRecipeState(recipe.hf_id, { frontend: undefined });
+    return { frontend: "" };
+  };
+
   const selectVariant = (key, presetKey) => {
-    variantChosen.current = true;
+    if (scopedVariants && variantUnavailableReason(recipe, key, hwId, hwProfile)) return;
+    variantChosen.current = !scopedVariants || !presetKey;
     setVariant(key);
     // Swap hardware when precision or an explicit variant allowlist requires
     // it. VRAM alone is not a blocker because scalable profiles can add nodes.
@@ -1612,9 +1685,39 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
       Object.assign(updates, { preset: "", kv_offload: "", point: "" });
     }
     if (!isPrecisionCompatible(currentProfile, v) || !isVariantHardwareSupported(v, hwId, currentProfile)) {
-      const next = pickDefaultHardware(taxonomy.hardware_profiles, v, recipe);
+      const next = pickDefaultHardware(taxonomy.hardware_profiles, v, recipe, key);
       setHwId(next);
       updates.hardware = next;
+    }
+    const nextHwId = updates.hardware || hwId;
+    const nextProfile = taxonomy.hardware_profiles?.[nextHwId] || {};
+    if (!presetKey) {
+      const nextNodes = nodeCountForSelectionChange(
+        recipe,
+        strategies,
+        nextProfile,
+        v,
+        nextHwId,
+        nodeCount,
+        { supportsMultiNode, strategyOverride: updates.hardware ? "" : strategyOverride },
+      );
+      if (updates.hardware) {
+        setStrategyOverride("");
+        Object.assign(updates, { strategy: "", preset: "", point: "" });
+      }
+      if (nextNodes !== null || updates.hardware) {
+        if (nextNodes !== null) {
+          setNodeCount(nextNodes);
+          updates.nodes = nextNodes === 1 ? "" : String(nextNodes);
+        }
+        saveRecipeState(recipe.hf_id, {
+          ...(updates.hardware ? { strategy: undefined } : {}),
+          ...(nextNodes !== null ? { nodes: nextNodes } : {}),
+        });
+      }
+    }
+    if (key !== variant && (scopedVariants || recipe.meta?.supported_variants?.[updates.hardware])) {
+      Object.assign(updates, { preset: "", point: "" }, resetUnsupportedFrontend(v));
     }
     // Reset spec-decoding mode(s) to the new variant's preferred default so
     // picking the DSpark checkpoint auto-selects the DSpark method (and picking
@@ -1646,6 +1749,8 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
       saveRecipeState(recipe.hf_id, { features: nextFeatures });
     }
     updates.features = featuresToUrl(nextFeatures, updates.hardware || hwId, key, presetFeatures);
+    // A variant-only link can imply different hardware after a manual edit.
+    if (scopedVariants) updates.hardware = hwId;
     // One syncUrl call — two sequential calls each read the same stale
     // searchParams from this closure, so the second would clobber the first
     // (dropping variant= when selecting a Blackwell-only variant off Hopper).
@@ -1653,7 +1758,8 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
   };
 
   const selectHardware = (id) => {
-    if (activePoolPreset && id === hwId) return;
+    if ((activePoolPreset || scopedVariants) && id === hwId) return;
+    const scopedSwitch = scopedVariants || recipe.meta?.supported_variants?.[id];
     // Apply per-hw opt-in delta: turn off features the new hw opts out of,
     // and turn back on features the old hw opted out of that the new hw doesn't.
     // Features explicitly in recipe.opt_in_features stay off either way.
@@ -1699,10 +1805,13 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
     let activeVariant = currentVariant;
     // Folded into the single syncUrl below to avoid losing other query params.
     let variantUpdate;
-    const linkedVariant = !variantChosen.current && !searchParams.get("variant") && variant === "default"
+    const needsFallback = scopedSwitch
+      ? !!variantUnavailableReason(recipe, variant, id, newProfile)
+      : !variantRunsOnHardware(newProfile, currentVariant, id);
+    if (scopedSwitch && needsFallback) variantChosen.current = false;
+    const linkedVariant = !variantChosen.current && (scopedSwitch || (!searchParams.get("variant") && variant === "default"))
       ? pickLinkedVariant(recipe, null, id, taxonomy.hardware_profiles)
       : null;
-    const needsFallback = !variantRunsOnHardware(newProfile, currentVariant, id);
     if (needsFallback || (linkedVariant && linkedVariant !== variant)) {
       const fitting = linkedVariant && linkedVariant !== variant
         ? linkedVariant : pickFittingVariant(recipe, newProfile, id);
@@ -1710,6 +1819,10 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
         setVariant(fitting);
         variantUpdate = fitting;
         activeVariant = recipe.variants?.[fitting] || currentVariant;
+        if (scopedSwitch && featuredModeKeys.length) {
+          nextModes = variantDefaultModes(fitting, id);
+          setFeatureModes(nextModes);
+        }
       }
     }
     // Bump to multi-node if the new hardware can't fit single-node (otherwise
@@ -1721,21 +1834,16 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
     // 2 nodes and pick the multi-node sibling. Tied to the click so a
     // deliberate Single-/Multi-node click afterwards still wins. Non-scalable
     // hardware never bumps — it's single-node by definition.
-    const fitsNew = !needsMultiNode(recipe, strategies, newProfile, activeVariant, id);
-    const recipeDefault = recipe.default_strategy;
-    const recipeDefaultsSingleNode =
-      typeof recipeDefault === "string" && recipeDefault.startsWith("single_node_");
-    const shouldBumpNodes = nodeCount === 1 && supportsMultiNode && newScalable && !fitsNew && newProfile?.generation !== "xpu";
-    // Bump straight to the picked (else recommended) strategy's strategy_min_gpus
-    // floor on the new hardware when it sits above 2 (K3 on H100, K3.1 on TPU).
-    const bumpedNodes = shouldBumpNodes
-      ? multiNodeFloor(recipe, strategies, newProfile, id, strategyOverride)
-      : 2;
-    // Intel XPU is validated single-node only — always clamp back to 1 node.
-    const shouldUnbumpNodes = nodeCount > 1 && (!newScalable || newProfile?.generation === "xpu" || (fitsNew && recipeDefaultsSingleNode)
-      || multiNodeUnavailable(recipe, strategies, newProfile, activeVariant, id));
-    if (shouldBumpNodes) setNodeCount(bumpedNodes);
-    if (shouldUnbumpNodes) setNodeCount(1);
+    const nextNodes = nodeCountForSelectionChange(
+      recipe,
+      strategies,
+      newProfile,
+      activeVariant,
+      id,
+      nodeCount,
+      { supportsMultiNode, strategyOverride },
+    );
+    if (nextNodes !== null) setNodeCount(nextNodes);
     const nextPreset = id === hwId ? resolvePresetKey(recipe, id, activeStrategy, null, variantUpdate || variant) : null;
     const presetFeatures = presetSelect(recipe, nextPreset)?.features;
     next = restoreVariantDefaults(next, currentVariant, defaultFeaturesFor(id, variantUpdate || variant), presetFeatures);
@@ -1745,9 +1853,10 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
       strategy: "",
       preset: "",
       point: "",
-      nodes: shouldBumpNodes ? String(bumpedNodes) : shouldUnbumpNodes ? "" : undefined,
+      ...(scopedSwitch && resetUnsupportedFrontend(activeVariant)),
+      nodes: nextNodes === null ? undefined : nextNodes === 1 ? "" : String(nextNodes),
       features: featuresToUrl(next, id, variantUpdate || variant, presetFeatures),
-      ...(nextModes !== featureModes ? { fmode: featureModesToUrl(nextModes, variant) } : {}),
+      ...(nextModes !== featureModes ? { fmode: scopedSwitch && variantUpdate ? "" : featureModesToUrl(nextModes, variant) } : {}),
       ...(variantUpdate ? { variant: variantUpdate } : {}),
       ...(kvOffloadOk ? {} : { kv_offload: "", kv_instances: "", kv_instance: "" }),
     });
@@ -1756,7 +1865,7 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
     // doesn't leave stale strategy/nodes/features cached for this recipe.
     saveRecipeState(recipe.hf_id, {
       strategy: undefined,
-      nodes: shouldBumpNodes ? bumpedNodes : shouldUnbumpNodes ? 1 : nodeCount,
+      nodes: nextNodes ?? nodeCount,
       features: next,
       ...(nextModes !== featureModes ? { featureModes: nextModes } : {}),
       ...(kvOffloadOk ? {} : { ...kvOffloadPreference(recipe), kvInstances: undefined }),
@@ -2062,17 +2171,29 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
     [recipe, hwId]
   );
 
+  // Retain the current checkpoint when it qualifies. A variant-scoped preset
+  // may otherwise switch to the first checkpoint allowed by both lists.
+  const variantForPreset = (p) => {
+    const key = !p?.variants?.length || p.variants.includes(variant)
+      ? variant : presetVariantKey(recipe, p, hwProfile, hwId);
+    if (scopedVariants && ["single_node", "multi_node"].includes(strategies[p?.strategy]?.deploy_type)
+      && !presetNodeHint(recipe, hwId, key, hwProfile, strategies, p)) return null;
+    return key;
+  };
+
   // `via`: "row" (Preset row), "card" (Presets tab), for analytics.
   const selectPreset = (key, via = "row") => {
-    track("select_preset", { preset: key, via });
     const target = recipe.presets?.[key];
+    const targetVariant = variantForPreset(target);
+    if (!targetVariant) return;
+    track("select_preset", { preset: key, via });
     const targetBackend = target?.select?.kv_offload;
     const poolUpdate = activePoolPreset || isAscendPoolOption(targetBackend) ? { kv_offload: isAscendPoolOption(targetBackend) ? targetBackend : "" } : {};
     if (poolUpdate.kv_offload !== undefined) {
       setKvOffload(poolUpdate.kv_offload);
       saveRecipeState(recipe.hf_id, kvOffloadPreference(recipe, poolUpdate.kv_offload, key));
     }
-    const otherVariant = target?.variants?.length && !target.variants.includes(variant) ? target.variants[0] : null;
+    const otherVariant = targetVariant !== variant ? targetVariant : null;
     const otherStrategy = target?.strategy && target.strategy !== activeStrategy ? target.strategy : null;
     if (otherVariant || otherStrategy) {
       // A preset of another variant and/or strategy: switch to it; the scope
@@ -2115,12 +2236,14 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
   useEffect(() => onPresetRequest(({ hfId, key }) => {
     const target = recipe.presets?.[key];
     if (hfId !== recipe.hf_id || !target) return;
+    if (recipe.meta?.supported_variants?.[target.hardware]
+      && !presetVariantKey(recipe, target, taxonomy.hardware_profiles[target.hardware], target.hardware)) return;
     if (target.hardware === hwIdRef.current) selectPresetRef.current(key, "card");
     else {
       requestedPreset.current = key;
       selectHardwareRef.current(target.hardware);
     }
-  }), [recipe]);
+  }), [recipe, taxonomy]);
   useEffect(() => {
     const key = requestedPreset.current;
     if (!key || recipe.presets?.[key]?.hardware !== hwId) return;
@@ -2181,8 +2304,9 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
       }
     }
     if (activeSelect.nodes !== undefined && !linked("nodes") && activeStrategy?.startsWith("multi_node_")) {
-      setNodeCount(activeSelect.nodes);
-      updates.nodes = String(activeSelect.nodes);
+      const n = scopedVariants ? Math.max(activeSelect.nodes, nodesNeededFor(activeStrategy)) : activeSelect.nodes;
+      setNodeCount(n);
+      updates.nodes = String(n);
     }
     if (activeSelect.dcp !== undefined && !linked("dcp")) {
       setDcpSize(activeSelect.dcp);
@@ -2476,7 +2600,13 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
   // variant × GPU image, which computeDockerMeta already prefers).
   const presetImage = result?.preset?.image?.vllm || null;
   const dockerMeta = useMemo(() => {
-    const meta = computeDockerMeta(recipe, currentVariant, hwProfile, hwId, taxonomy, presetImage);
+    let meta;
+    try {
+      meta = computeDockerMeta(recipe, currentVariant, hwProfile, hwId, taxonomy, presetImage);
+    } catch (error) {
+      if (!(error instanceof AscendMountConflictError)) throw error;
+      return { isNpu: true, dockerEnabled: false, mountError: error.message };
+    }
     if (!meta.image || meta.brandKey !== "nvidia") return meta;
 
     // Explicit CUDA map (e.g. `{cu129: ..., cu130: ...}`) — pick the matching
@@ -2693,11 +2823,16 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
                         const variantHardwareOk = isVariantHardwareSupported(currentVariant, id, p);
                         const status = recipe.meta?.hardware?.[id];
                         const isUnsupported = status === "unsupported";
-                        const disabled = !precisionOk || !variantHardwareOk || isUnsupported;
+                        const scoped = scopedVariants || recipe.meta?.supported_variants?.[id];
+                        const disabled = isUnsupported || (scoped
+                          ? !pickFittingVariant(recipe, p, id)
+                          : !precisionOk || !variantHardwareOk);
                         const verifiedNote = status === "verified"
                           ? "\n\nVerified — author has tested this hardware end-to-end"
                           : "";
-                        const reason = !variantHardwareOk
+                        const reason = scoped
+                          ? disabled ? `No variant of this model runs on ${p.display_name}.` : `${p.description}${verifiedNote}`
+                          : !variantHardwareOk
                           ? `${currentVariant.precision?.toUpperCase()} is only supported on ${(currentVariant.supported_hardware || []).map((hw) => hardwareSelectorLabel(hw, taxonomy.hardware_profiles)).join(", ")}`
                           : !precisionOk
                           ? `${currentVariant.precision?.toUpperCase()} requires NVIDIA Blackwell or newer`
@@ -2800,7 +2935,8 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
               >
                 <PillGroup>
                   {omniVariants.map(([key, v]) => {
-                    const compatible = variantRunsOnHardware(hwProfile, v, hwId);
+                    const reason = scopedVariants && variantUnavailableReason(recipe, key, hwId, hwProfile);
+                    const compatible = !reason && variantRunsOnHardware(hwProfile, v, hwId);
                     return (
                       <Pill
                         key={key}
@@ -2809,7 +2945,7 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
                         onClick={() => compatible && selectVariant(key)}
                         title={compatible
                           ? [v.description, "Min " + v.vram_minimum_gb + " GB to load."].filter(Boolean).join("\n\n")
-                          : "Unavailable on the selected hardware."
+                          : reason || "Unavailable on the selected hardware."
                         }
                       >
                         <span className="font-mono font-semibold">{(v.label || v.precision)?.toUpperCase()}</span>
@@ -2909,13 +3045,13 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
               onReset={poolLayout ? () => setSiteBindings((before) => ({ ...before, [presetPick]: {} })) : resetEndpoints}
             />
           );
-          return (
+          const output = (
         <div
           className={`rounded-2xl overflow-hidden bg-[var(--command-bg)] border border-border transition-shadow ${changed ? "ring-2 ring-vllm-blue/30" : ""
             }`}
         >
-          {result.deploymentError ? (
-            <p role="alert" className="px-4 py-5 text-sm text-amber-600">{result.deploymentError}</p>
+          {result.deploymentError || dockerMeta.mountError ? (
+            <p role="alert" className="px-4 py-5 text-sm text-amber-600">{result.deploymentError || dockerMeta.mountError}</p>
           ) : isPd ? (
             <PdClusterBlock
               key={result.pdLaunch ? selectedPreset : undefined}
@@ -2983,6 +3119,9 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
           )}
         </div>
           );
+          return dockerMeta.isNpu
+            ? <AscendCommandBoundary selection={shareQuery + "|" + effectiveInstallMode}>{output}</AscendCommandBoundary>
+            : output;
         })()}
 
         {/* ── Configuration ── */}
@@ -3019,7 +3158,9 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
                       const verifiedNote = status === "verified"
                         ? "\n\nVerified — author has tested this hardware end-to-end"
                         : "";
-                      const currentVariantRunsHere = precisionOk && variantHardwareOk;
+                      const currentVariantRunsHere = recipe.meta?.supported_variants?.[id]
+                        ? !variantUnavailableReason(recipe, variant, id, p) && (variantChosen.current || fittingVariantKey === variant)
+                        : precisionOk && variantHardwareOk;
                       const fittingVariantLabel = (fittingVariant?.label || fittingVariant?.precision || fittingVariantKey)?.toUpperCase();
                       const presetsHere = Object.values(recipe.presets || {}).filter((x) => x.hardware === id);
                       const presetNote = presetsHere.length && !disabled
@@ -3027,6 +3168,8 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
                         : "";
                       const reason = isUnsupported
                           ? `Not yet supported on ${p.display_name} — this model doesn't run here today, may be enabled in a future release`
+                        : !fittingVariantKey && isUncoveredHardware(recipe, p, id)
+                          ? uncoveredHardwareReason(recipe, p)
                         : !fittingVariantKey
                           ? `No variant of this model currently runs on ${p.display_name}`
                         : !currentVariantRunsHere
@@ -3058,6 +3201,12 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
                   </PillGroup>
                 </div>
               ))}
+              {coverage && (
+                <p className="text-[11px] text-muted-foreground/80 pt-1.5">
+                  This recipe covers only {brandsLabel(coverage.brands)} hardware. It has no configuration for the greyed
+                  {" "}{brandsLabel(coverage.missing_brands)} hardware, so it doesn&apos;t say whether vLLM runs the model there.
+                </p>
+              )}
               {showTpUsageHint && !result.pcp && !result.instanceTopology && !result.deploymentError && (
                 <p className="text-[11px] text-muted-foreground/80 pt-1.5">
                   {hwProfile?.generation === "cpu"
@@ -3084,21 +3233,20 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
               : "VRAM shown is the minimum to LOAD the model (weights + CUDA/vLLM runtime overhead, ≈ params × bytes × 1.2). It's not a serving budget — long context or large batch typically needs 1.5–2× more for KV cache."}
           >
             <PillGroup>
-              {Object.entries(recipe.variants || {}).map(([key, v]) => {
-                // selectVariant already moves to compatible hardware. Disable
-                // only variants that have no runnable hardware anywhere;
-                // otherwise a disjoint hardware allowlist would make both the
-                // variant and its hardware mutually unselectable.
+              {Object.entries(recipe.variants || {}).filter(([key]) => !hiddenVariants.has(key)).map(([key, v]) => {
+                const shown = variantDisplay(recipe, key);
+                // A listed hardware choice is fixed until the reader changes
+                // it. Elsewhere variants can still switch to compatible hardware.
+                const reason = scopedVariants && variantUnavailableReason(recipe, key, hwId, hwProfile);
                 const currentHardwareOk = variantRunsOnHardware(hwProfile, v, hwId);
-                const hasRunnableHardware = Object.entries(taxonomy.hardware_profiles || {}).some(
-                  ([candidateId, candidateProfile]) =>
-                    isHardwareSupported(recipe, candidateId)
-                    && variantRunsOnHardware(candidateProfile, v, candidateId)
+                const disabled = scopedVariants ? !!reason : !Object.entries(taxonomy.hardware_profiles || {}).some(
+                  ([candidateId, candidateProfile]) => recipe.meta?.supported_variants
+                    ? !variantUnavailableReason(recipe, key, candidateId, candidateProfile)
+                    : isHardwareSupported(recipe, candidateId) && variantRunsOnHardware(candidateProfile, v, candidateId)
                 );
-                const disabled = !hasRunnableHardware;
-                const fallbackHwId = currentHardwareOk
+                const fallbackHwId = currentHardwareOk || disabled
                   ? hwId
-                  : pickDefaultHardware(taxonomy.hardware_profiles, v, recipe);
+                  : pickDefaultHardware(taxonomy.hardware_profiles, v, recipe, key);
                 const fallbackHw = taxonomy.hardware_profiles?.[fallbackHwId];
                 return (
                   <Pill
@@ -3108,15 +3256,15 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
                     onClick={() => !disabled && selectVariant(key)}
                     title={
                       disabled
-                        ? `No currently supported hardware can run ${(v.label || v.precision)?.toUpperCase()}`
+                        ? reason || `No currently supported hardware can run ${shown.label?.toUpperCase()}`
                         : !currentHardwareOk
                           ? [
-                              v.description,
+                              shown.description,
                               `Selecting this variant also switches Hardware to ${fallbackHw?.display_name || fallbackHwId}.`,
                               `Min ${v.vram_minimum_gb} GB to load — add KV cache for serving.${isHardwareScalable(fallbackHw) ? " Scale out via multi-node if needed." : ""}`,
                             ].filter(Boolean).join("\n\n")
                         : [
-                            v.description,
+                            shown.description,
                             `Min ${v.vram_minimum_gb} GB to load — add KV cache for serving.${isHardwareScalable(hwProfile) ? " Scale out via multi-node if needed." : ""}`,
                           ].filter(Boolean).join("\n\n")
                     }
@@ -3126,7 +3274,7 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
                         the pill describes the variant, so its number must not
                         shift when Hardware changes. The offload budget stays in
                         the fit/gating path (fitsSingleNode) and in hardware_notes. */}
-                    <span className="font-mono font-semibold">{(v.label || v.precision)?.toUpperCase()}</span>
+                    <span className="font-mono font-semibold">{shown.label?.toUpperCase()}</span>
                     <span className="text-muted-foreground ml-1.5 font-mono">{v.vram_minimum_gb} GB</span>
                   </Pill>
                 );
@@ -3146,11 +3294,11 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
                 Rendered for every variant, including ones that inherit
                 `model.model_id`: a line that appears for some pills and vanishes
                 for others is harder to learn than one that's always there. */}
-            {(currentVariant?.description || variantLink) && (
+            {(currentVariantDescription || variantLink) && (
               <div className="mt-2 space-y-1">
-                {currentVariant?.description && (
+                {currentVariantDescription && (
                   <p className="text-[11px] text-muted-foreground leading-snug">
-                    {currentVariant.description}
+                    {currentVariantDescription}
                   </p>
                 )}
                 {variantLink && (
@@ -3252,13 +3400,15 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
                   {hwPresets.map((p) => {
                     const elsewhere = p.strategy && p.strategy !== activeStrategy;
                     const sName = strategies[p.strategy]?.display_name || p.strategy;
-                    const otherVariant = p.variants?.length && !p.variants.includes(variant) ? p.variants[0] : null;
+                    const targetVariant = variantForPreset(p);
+                    const otherVariant = targetVariant !== variant ? targetVariant : null;
                     const vName = otherVariant && (recipe.variants?.[otherVariant]?.label || recipe.variants?.[otherVariant]?.precision?.toUpperCase() || otherVariant);
                     const tags = [elsewhere && (strategies[p.strategy]?.short_label || sName), vName].filter(Boolean);
                     return (
                       <Pill key={p.key} id={p.key === (pdPoolPick || pdPoolChoices[0])?.key ? pdPoolChoiceId : undefined}
-                        active={selected === p.key} pressed={selected === p.key} onClick={() => selectPreset(p.key)}
-                        title={[p.description || p.label, elsewhere && `Switches the strategy to ${sName}.`, vName && `Switches the variant to ${vName}.`].filter(Boolean).join("\n\n")}>
+                        active={selected === p.key} pressed={selected === p.key} disabled={!targetVariant} onClick={() => selectPreset(p.key)}
+                        title={!targetVariant ? "This preset cannot run on the selected hardware." :
+                          [p.description || p.label, elsewhere && `Switches the strategy to ${sName}.`, vName && `Switches the variant to ${vName}.`].filter(Boolean).join("\n\n")}>
                         {p.label}
                         {tags.length > 0 && <span className="ml-1.5 text-[10px] font-normal text-muted-foreground">{tags.join(" · ")}</span>}
                       </Pill>
@@ -4687,7 +4837,7 @@ uv pip install -U vllm --torch-backend auto`;
         <Package size={12} className="text-[var(--command-fg)]/50 shrink-0" />
         <span className="text-[11px] font-semibold text-[var(--command-fg)]/70 uppercase tracking-widest">Install</span>
         <span className="text-[11px] text-[var(--command-fg)]/40 font-mono">
-          {!hwPipActive && <>{customBuildActive ? `vLLM ${buildVersion}` : `vLLM ${minV}+${isOmni ? " · vLLM-Omni nightly" : ""}`} · </>}{brandKey === "apple" ? "Metal" : isHcu ? "HCU/DTK" : isPpu ? "SAIL" : isTpu ? "TPU" : isXpu ? "XPU" : isNpu ? "Ascend" : isAmd ? "ROCm" : isCpu ? "CPU" : "CUDA"}
+          {!hwPipActive && <>{customBuildActive ? `vLLM ${buildVersion}` : `vLLM${minV ? ` ${minV}+` : ""}${isOmni ? " · vLLM-Omni nightly" : ""}`} · </>}{brandKey === "apple" ? "Metal" : isHcu ? "HCU/DTK" : isPpu ? "SAIL" : isTpu ? "TPU" : isXpu ? "XPU" : isNpu ? "Ascend" : isAmd ? "ROCm" : isCpu ? "CPU" : "CUDA"}
         </span>
         {nightlyRequired && !hwPipActive && !customBuildActive && (
           <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 uppercase tracking-wider">

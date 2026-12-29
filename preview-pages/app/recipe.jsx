@@ -10,6 +10,8 @@ import { guideRehypePluginsFor, guideRemarkPlugins } from "@/lib/guide-markdown"
 import { whenLabels } from "@/lib/recipe-context";
 import { selectionMarkdown } from "@/lib/recipe-markdown";
 import { recipePresetQuery, resolveSelection } from "@/lib/recipe-render";
+import { presetVariantKey } from "@/lib/command-synthesis";
+import { derivedVariantInfo, recipeCoverage } from "@/lib/recipe-coverage";
 import { toBuilderRecipe } from "@/lib/recipe-utils";
 import { useSelection } from "@/lib/selection-store";
 import { versionDifferences } from "@/lib/version-selection";
@@ -50,7 +52,9 @@ function References({ recipe, taxonomy, strategies, defaultHardware, modelUrl })
     variants: (p.variants || []).map((v) => recipe.variants?.[v]?.label || recipe.variants?.[v]?.precision?.toUpperCase() || v),
     points: Object.entries(p.points || {}).map(([key, pt]) => ({ key, label: pt.label, concurrency: pt.concurrency })),
     image: typeof p.image === "string" ? { vllm: p.image } : p.image,
-    linkQuery: recipePresetQuery(recipe, key, hardware),
+    linkQuery: recipe.meta.supported_variants?.[p.hardware]
+      && !presetVariantKey(recipe, p, hardware[p.hardware], p.hardware)
+      ? null : recipePresetQuery(recipe, key, hardware),
     runbook: p.runbook && <Guide modelUrl={modelUrl} prefix={`preset-${key}-`}>{p.runbook}</Guide>,
   }));
   const seen = new Map();
@@ -91,8 +95,12 @@ function selectionFile({ recipe, taxonomy, strategies, revision, modelUrl }, que
   };
   const urls = { page: url(), json: url("json"), md: url("md") };
   if (format === "json") {
+    const coverage = recipeCoverage(recipe, taxonomy);
+    const derived = derivedVariantInfo(recipe, resolved.selection.variant);
     return JSON.stringify({
       hf_id: recipe.hf_id, revision, selection: resolved.selection, ...resolved.rendering,
+      ...(coverage && { coverage }),
+      ...(derived && { derived }),
       page_url: urls.page, markdown_url: urls.md,
     }, null, 2) + "\n";
   }

@@ -9,6 +9,7 @@ import { pdNodeHost } from "./pd-instances.js";
 import { SELECTION_PARAMS, defaultFeaturesFor, recipePresetQuery, synthesizeInstall } from "./recipe-render.js";
 import { envToExports } from "./env-format.js";
 import { formatInstanceTopology } from "./instance-topology.js";
+import { brandsLabel, derivedVariantInfo, recipeCoverage } from "./recipe-coverage.js";
 import { release } from "./version-selection.js";
 import { poolConfigView, poolProcessDescription, poolLaunchGroups } from "./pool-stage-view.js";
 
@@ -364,7 +365,38 @@ function presetSection(recipe, rendering, strategies, origin, profiles) {
 }
 
 // resolved: resolveSelection's result; urls: { page, md, json } (absolute).
+// A recipe covering only some brands: tell the reader the others are unknown
+// (not confirmed unsupported), and where to contribute them.
+function coverageLines(recipe, taxonomy) {
+  const c = recipeCoverage(recipe, taxonomy);
+  if (!c) return [];
+  return [
+    `> **Coverage:** this recipe covers only ${brandsLabel(c.brands)} hardware${c.owner ? ` (maintained in ${c.owner})` : ""}. It has no ${brandsLabel(c.missing_brands)} configuration, so it doesn't say whether vLLM runs the model there.`,
+    `> Contribute ${brandsLabel(c.missing_brands)} support: ${c.contribute_url}`,
+    "",
+  ];
+}
+
+// A generic variant the assembler derived for other hardware: unverified.
+function derivedLines(recipe, resolved) {
+  const d = derivedVariantInfo(recipe, resolved.selection?.variant);
+  if (!d) return [];
+  return [
+    `> **Derived:** this command serves the checkpoint of the \`${d.from_variant}\` variant with vLLM's defaults. It was derived from the ${d.owner || d.source} recipe, which covers other hardware, and hasn't been verified on this hardware.`,
+    "",
+  ];
+}
+
 export function selectionMarkdown(recipe, resolved, { strategies, taxonomy, urls }) {
+  if (resolved.error) {
+    const { code, message, hardware, supported_variants } = resolved.error;
+    return [
+      `# ${recipe.hf_id} — unsupported selection`, "",
+      `    ${code}: ${message.replace(/\s+/g, " ")}`, "",
+      ...(supported_variants.length ? [`Supported variants on \`${hardware}\`: ${supported_variants.map((v) => `\`${v}\``).join(", ")}.`, ""] : []),
+      `[Choose a different configuration](${urls.page})`, "",
+    ].join("\n");
+  }
   const { rendering, options, selection } = resolved;
   const pool = rendering?.pd_launch || rendering?.single_engine_pool;
   const poolSetupUrl = pool?.setup_url || taxonomy.kv_offload?.[rendering?.kv_offload]?.docs_url;
@@ -378,6 +410,8 @@ export function selectionMarkdown(recipe, resolved, { strategies, taxonomy, urls
     ...(release ? [`Recipe revision \`${release.id}\` · ${release.coverage} coverage`, ""] : []),
     recipe.meta?.description ? `> ${recipe.meta.description.replace(/\s+/g, " ").trim()}` : null,
     recipe.meta?.description ? "" : null,
+    ...coverageLines(recipe, taxonomy),
+    ...derivedLines(recipe, resolved),
     `Configuration: ${configLine(recipe, resolved, strategies)}`,
     "",
     ...(selection.adjusted?.length ? [
@@ -394,7 +428,9 @@ export function selectionMarkdown(recipe, resolved, { strategies, taxonomy, urls
     "",
     "## Other configurations",
     "",
-    `Change the query string (the same parameters as the page URL) and fetch this URL again. Unknown or incompatible values fall back to the recipe default, so check the Configuration line.`,
+    recipe.meta?.supported_variants?.[selection.hardware]
+      ? "Use a listed variant for this hardware. An unsupported variant or a preset that excludes the requested hardware or variant returns HTTP 422."
+      : `Change the query string (the same parameters as the page URL) and fetch this URL again. Unknown or incompatible values fall back to the recipe default, so check the Configuration line.`,
     "",
     `- \`hardware\`: ${options.hardware.map((h) => `\`${h}\``).join(", ")}`,
     `- \`variant\`: ${options.variants.map((v) => `\`${v}\``).join(", ")}`,

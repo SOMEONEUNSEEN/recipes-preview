@@ -63,6 +63,8 @@ export const PROVIDERS = {
   "Amazon-FMR":      { display_name: "Amazon FMR",               logo: "/providers/Amazon-FMR.png" },
   "GensPI":          { display_name: "Vidu (Shengshu Technology)", logo: "/providers/GensPI.png" },
   "Zyphra":          { display_name: "Zyphra",                  logo: "/providers/Zyphra.png" },
+  "PrimeIntellect":  { display_name: "Prime Intellect",          logo: "/providers/PrimeIntellect.jpeg" },
+  "sand-ai":         { display_name: "Sand AI",                  logo: "/providers/sand-ai.jpeg" },
 };
 
 export function getProviderLogo(hfOrg) {

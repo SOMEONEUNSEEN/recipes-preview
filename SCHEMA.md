@@ -45,6 +45,11 @@ meta:
   hardware:
     h200: verified
     mi355x: verified
+  supported_variants:                            # optional, exact hardware profile ids only
+    h200: [default]                              # only the original FP8 checkpoint
+    b200: [default, nvfp4]                       # allow either checkpoint
+  default_variant:
+    b200: nvfp4                                  # required when several variants are allowed
 
 model:
   model_id: "deepseek-ai/DeepSeek-V3.2"           # MUST match the filename path
@@ -247,7 +252,7 @@ presets:
     label: "AgentX 1P1D"
     hardware: gb200                               # exact GPU id (required)
     strategy: pd_cluster                          # optional; absent = every strategy
-    variants: [default]                           # optional; absent = every variant
+    variants: [default]                           # optional, defaults to all variants allowed on this hardware
     workload: "Agentic (InferenceX AgentX)"       # optional free-text tag
     default: true                                 # applied unless the user picks Baseline; omit = opt-in
     description: "…"
@@ -426,6 +431,48 @@ them in the `guide` instead.
 Unreleased, source-only support: put the complete clone/checkout/build
 sequence in `model.install.pip.command` and set `model.install.docker: false`.
 
+### Recipes an overlay source owns
+
+An overlay source (vllm-ascend) may own a whole recipe for a model vLLM has
+none for yet, covering only its own hardware. The assembler then gives each
+variant that serves the page's own checkpoint (no `model_id` of its own, or
+the page's) a `<variant>_generic` sibling for NVIDIA and AMD, listed first,
+labeled with its precision and described as derived and unverified. The
+Variant row shows one pill per checkpoint, the sibling on NVIDIA and AMD and
+the original on the platform's hardware, and it reads the same on both: the
+precision, and the sibling's description, which says what each hardware runs.
+The original's own `label` and `description` (e.g. `BF16 (Ascend)`) show only
+in its JSON. Write such a
+recipe so that what reaches other hardware is right there:
+
+- **Carries over:** `model.base_args`, the variant's `base_args`, `extra_args`
+  and `tp`, features and their parsers. Keep them hardware-agnostic: platform
+  flags belong in `hardware_overrides.<npu id>`.
+- **Stays on the platform:** `model.base_env` and the variant's `extra_env`,
+  `model.install`, `model.docker_image`, `hub`, `hardware_overrides`, presets,
+  and unbranded `dependencies` (they gain the source's brand). Multi-node and
+  PD strategies stay platform-only.
+- **Label and description:** a variant that gets a sibling shows only its
+  precision and the sibling's description on the page, so its own `label` and
+  `description` don't reach the reader. Put nothing there that distinguishes
+  the checkpoint or the configuration (an MTP draft, a context limit): model
+  a different checkpoint as its own variant with its `model_id`, and anything
+  hardware-specific in `hardware_overrides`, `notes` or the guide. Variants
+  without a sibling keep their `label` and `description`.
+- **No sibling** for a variant serving another checkpoint (an Ascend W8A8
+  repo), or whose args name an absolute path, such as a chat template inside
+  the platform's image.
+- **No siblings at all** with `meta.generic_variants: false`. Set it when the
+  model doesn't run on stock vLLM elsewhere, e.g. an architecture or kernel only
+  the platform plugin implements: the page then keeps the "not covered" note
+  instead of offering a command that can't work. It has no effect on a recipe
+  a core source owns.
+
+Each build renders every platform profile, variant and preset before and after
+adding the siblings. If anything differs, the recipe keeps only its platform
+variants and the build warns. When vllm adds the model itself, vllm's recipe
+wins (`defers_to`) and the siblings go with the copy.
+
 ### Removing inherited environment variables
 
 Use `remove_env` to omit named variables from the generated shell exports,
@@ -472,7 +519,7 @@ and roles with explicit `devices` derive their visibility mask from those IDs.
 
 Top-level keys, in this order:
 
-- `meta` — title, slug, provider, description, date_added, date_updated, difficulty (deprecated — nothing reads it; omit it in new recipes), tasks[], performance_headline, related_recipes[], optional `default_hardware`, optional `default_variant`, optional `hardware: { gpu_id: verified | unsupported }`. `default_variant` is a map in the variant-`tp` keyspace (exact GPU id > generation > brand > `default`), e.g. `{ amd: mxfp4 }`: when the active variant can't run on the selected hardware, `pickFittingVariant` switches to this variant if it runs there, instead of the largest-footprint fit. For a hardware-only page link or parent JSON API hardware rendering, a compatible author recommendation also takes precedence when the default variant can run there. Without a recommendation, these entry points retain a runnable default; when it cannot run, they prefer an exact hardware match before compatibility fallback. A compatible explicit UI selection is retained on hardware switches. Promoted checkpoint API endpoints retain their own checkpoint identity. A value naming no variant is a build error: the lookup misses silently and the reader gets the largest-footprint fit instead, which is the choice the key exists to override. `meta.platforms` is checked the same way against `platforms.yaml` — an unknown id there renders no Deploy option at all. Overlay sources may add `meta.default_variant` entries for hardware keys granted by their scope, e.g. `{ ascend_910c: ascend_int8 }` (or `npu` / `huawei` for a Huawei scope), referencing a variant in the merged recipe. These entries are add-only: an identical existing value is allowed, but a conflicting value, the global `default` key, or hardware outside the scope is rejected. `split-overlay.mjs` moves the scoped defaults into the overlay with its variants. `date_added` is the model's public release date (the day its weights or announcement went public, not the Hugging Face repo's `createdAt`, which can predate launch while the repo is private), set once and never changed; it drives the homepage's "Latest recipes" ranking; `date_updated` records the latest material recipe change. Hardware states: `verified` = tested end-to-end (green ✓ badge); `unsupported` = not yet runnable on this hardware today — compat gap / missing kernel / upstream blocker that could lift later (pill rendered but disabled + struck through, tooltip says "Not yet supported"); `supported` = declared without a verified claim — only needed for a `restricted` profile (DGX Spark/Station, RTX Pro, TPU, Xeon), which appears in the picker only when listed here; absent = silent default, assumed to work. Any other value is a schema error. Don't use `unsupported` for "untested" — only when you've confirmed it currently fails. `default_hardware` is a single GPU profile id (`b300`, `dgx_spark_gb10`, …) — the hardware the page and the JSON API open on. **Precedence: URL `?hardware=` > the user's stored global preference (set only by an explicit pill click) > `default_hardware` > the `pickDefaultHardware` heuristic (B200 for Blackwell-constrained variants, else H200).** A returning visitor's own GPUs therefore still win — this key only replaces the model-blind heuristic. It's validated and fail-open: an id that's unknown to the taxonomy, precision-incompatible with the resolved variant, marked `unsupported`, or a `restricted` profile the recipe doesn't declare in `meta.hardware` falls through silently to the heuristic. **Authoring rule: set it to the hardware the guide's numbers, the `performance_headline` and the `verified` badge were taken on — not to the biggest GPU.** Landing on a `verified` profile is what makes the command block's green "Verified on <hw>" badge the built-in explanation for the choice, so no extra banner is needed; pointing it at an unverified GPU loses that badge and is worse than leaving the key absent. Most important for the JSON API, which has no URL or localStorage — `default_hardware` is the only way an author steers `recommended_command` (everything else stays addressable under `by_hardware`).
+- `meta` — title, slug, provider, description, date_added, date_updated, difficulty (deprecated — nothing reads it; omit it in new recipes), tasks[], performance_headline, related_recipes[], optional `default_hardware`, optional `default_variant`, optional [`supported_variants`](#choosing-variants-by-hardware), optional `hardware: { gpu_id: verified | unsupported }`. `default_variant` is a map in the variant-`tp` keyspace (exact GPU id > generation > brand > `default`), e.g. `{ amd: mxfp4 }`: when the active variant can't run on the selected hardware, `pickFittingVariant` switches to this variant if it runs there, instead of the largest-footprint fit. For a hardware-only page link or parent JSON API hardware rendering, a compatible author recommendation also takes precedence when the default variant can run there. Without a recommendation, these entry points retain a runnable default; when it cannot run, they prefer an exact hardware match before compatibility fallback. A compatible explicit UI selection is retained on hardware switches. Promoted checkpoint API endpoints retain their own checkpoint identity. A value naming no variant is a build error: the lookup misses silently and the reader gets the largest-footprint fit instead, which is the choice the key exists to override. `meta.platforms` is checked the same way against `platforms.yaml` — an unknown id there renders no Deploy option at all. Overlay sources may add `meta.default_variant` entries for hardware keys granted by their scope, e.g. `{ ascend_910c: ascend_int8 }` (or `npu` / `huawei` for a Huawei scope), referencing a variant in the merged recipe. These entries are add-only: an identical existing value is allowed, but a conflicting value, the global `default` key, or hardware outside the scope is rejected. `split-overlay.mjs` moves the scoped defaults into the overlay with its variants. `date_added` is the model's public release date (the day its weights or announcement went public, not the Hugging Face repo's `createdAt`, which can predate launch while the repo is private), set once and never changed; it drives the homepage's "Latest recipes" ranking; `date_updated` records the latest material recipe change. Hardware states: `verified` = tested end-to-end (green ✓ badge); `unsupported` = not yet runnable on this hardware today — compat gap / missing kernel / upstream blocker that could lift later (pill rendered but disabled + struck through, tooltip says "Not yet supported"); `supported` = declared without a verified claim — only needed for a `restricted` profile (DGX Spark/Station, RTX Pro, TPU, Xeon), which appears in the picker only when listed here; absent = silent default, assumed to work. Any other value is a schema error. Don't use `unsupported` for "untested" — only when you've confirmed it currently fails. `default_hardware` is a single GPU profile id (`b300`, `dgx_spark_gb10`, …) — the hardware the page and the JSON API open on. **Precedence: URL `?hardware=` > the user's stored global preference (set only by an explicit pill click) > `default_hardware` > the `pickDefaultHardware` heuristic (B200 for Blackwell-constrained variants, else H200).** A returning visitor's own GPUs therefore still win — this key only replaces the model-blind heuristic. It's validated and fail-open: an id that's unknown to the taxonomy, precision-incompatible with the resolved variant, marked `unsupported`, or a `restricted` profile the recipe doesn't declare in `meta.hardware` falls through silently to the heuristic. **Authoring rule: set it to the hardware the guide's numbers, the `performance_headline` and the `verified` badge were taken on — not to the biggest GPU.** Landing on a `verified` profile is what makes the command block's green "Verified on <hw>" badge the built-in explanation for the choice, so no extra banner is needed; pointing it at an unverified GPU loses that badge and is worse than leaving the key absent. Most important for the JSON API, which has no URL or localStorage — `default_hardware` is the only way an author steers `recommended_command` (everything else stays addressable under `by_hardware`).
 - `model` — `model_id`, `min_vllm_version` (a release number such as `"0.34.0"` — the renderer compares it numerically, so a word like `"nightly"` reads as version 0; unreleased support is the upcoming release plus `nightly_required: true`, and the flag comes off when that release ships), `architecture` (`dense` or `moe`), `parameter_count` (the official figure from the model card or name, e.g. `"4B"`; when the checkpoint holds much more, such as embedding tables or an MTP module, say so in `meta.description`), `active_parameters`, `context_length`, `base_args[]`, `base_env{}`, optional `default_frontend: python | rust` (defaults to Python), optional `rust_frontend: unsupported`. Frontends are defined once in `taxonomy.yaml → frontends` (`{ label, env? }`, pill order = key order); synthesis merges the selected frontend's `env` into every rendering — Rust's is `VLLM_USE_RUST_FRONTEND: "1"`, Python sets nothing. Keep that variable in the taxonomy entry, never in `base_env`; use `default_frontend` to express recipe defaults. Set `default_frontend: rust` for recipes that recommend it. The selector is saved per recipe and in `?frontend=python|rust`; the JSON API uses the same recipe default. `rust_frontend: unsupported` (the general form is `<frontend_id>_frontend`; Python is the baseline and can't be opted out) disables the Rust pill with a tooltip, and `resolveFrontend` falls back to Python for every path — URL, saved state, JSON API — so no rendering ever carries the Rust env for that recipe. Same rule as `meta.hardware: unsupported`: only when Rust is confirmed to fail today (typically a `--tool-call-parser`/`--reasoning-parser` the Rust frontend hasn't registered, which aborts startup), not for "untested"; put the reason in the guide, and remove the key once a vLLM release fixes it. The build rejects unknown frontend ids, any value other than `unsupported`, and `default_frontend` naming an unsupported frontend.
   - `base_env` and other recipe environment maps can pass through a host variable by referring to its own key, for example `NCCL_IB_HCA: "$NCCL_IB_HCA"`.
     Docker commands use `-e NCCL_IB_HCA` and bare commands use `export NCCL_IB_HCA`. An unset variable stays unset in the child process.
@@ -516,9 +563,22 @@ Top-level keys, in this order:
   If you set `install.docker.vllm_version`, include `docker_image` in the same override. The version describes that image and is displayed only when that image is selected.
   `pip: false` declares that no wheel can run this recipe on that GPU so the Install block hides the pip tab there (and the command block renders `docker run`) while leaving pip intact on every other hardware. Use it when the pinned image carries kernels that aren't in vLLM main, so the generated args would abort on an official wheel — DeepSeek-V4-Flash's B12X flags on DGX Spark. Not for "docker is easier here": a pip path that merely isn't the recommended one stays offered. `docker: false` declares that no published image runs it there: the Docker tab disappears and the command renders as bare `vllm serve`. `pip: { command, note? }` gives that GPU its own install, for hardware served through something other than the stock wheel (a source build of a platform plugin such as vLLM-TorchTPU). It outranks everything that would otherwise hide the tab, namely `model.install.pip: false` and the TPU/XPU default of no pip tab; while it is shown, the Install header and the Markdown form drop the recipe's `min_vllm_version` and nightly state (the command brings its own vLLM, so say which in the `note`), and the JSON API carries it as `install.pip` on that hardware's renderings. Give the complete sequence, since it is the only install step the reader sees. Always leave one path: `{ pip: false, docker: false }` leaves a bare `vllm serve` with no way to get it.
   To share host IPC between NPU processes, set `variants.<variant>.hardware_overrides.<npu_id>.docker_ipc: host` on the exact NPU profile. Its Docker commands then use `--ipc=host`. With container-local IPC, `docker_shm_size` controls the shared-memory size.
-  A 950DT variant that needs Unified Bus communication can set `docker_ub: true`
-  on its exact hardware override. This adds the UMMU and UB devices and the
-  read-only host configuration and tool mounts from the [950DT container instructions](https://docs.vllm.ai/projects/ascend/en/v0.32.0rc/tutorials/models/GLM5.2.html#4-installation).
+  Ascend Docker commands expose the assigned NPUs, driver and management devices without privileged mode. On hosts using [cgroup v2](https://docs.docker.com/engine/containers/runmetrics/#running-docker-on-cgroup-v2), use Docker Engine 20.10 or later. Verify that the devices exist and that each mount source is the expected file or directory on every host. Docker `-v` can create a directory for a missing file.
+
+  A2, A3 and 300I Duo add `/dev/devmm_svm`. The 950 profiles mount `/usr/local/sbin`. Eight-device 950DT and 950PR profiles also map `/dev/ummu`, `/dev/uburma` and `/usr/bin/urma_admin` for UB communication, independently of topology file selection. Eight-device 950 PD workers and pools request unlimited locked memory.
+
+  A2/A3 prefill and decode (PD) workers and their KV pool containers mount `/etc/hccn.conf` read-only. On 950 hosts, request this file only when the deployment needs it. Use `docker_pd_volumes` for PD workers and their pools, or `pd_launch.container.volumes` for a specific pool preset. Use `docker_volumes` if ordinary single-node or multi-node deployments also require it.
+
+  The following fields apply only to an exact Ascend profile under `variants.<variant>.hardware_overrides`. They also apply to the variant's pool containers. Use the pool preset's `pd_launch.container` for storage or host-specific mounts.
+
+  Each device or volume list accepts literal absolute host paths without prior registration. Use one path per entry. Docker flags, source-to-target mappings, shell expressions and relative path components are invalid. Review the requested resources before running a recipe. Path validation does not determine whether a host device or file is safe to expose.
+
+  - `docker_devices` adds device nodes such as `[/dev/loop0, /dev/accel/aux-1]`. An explicit PD assignment still controls which `/dev/davinciN` devices the role can access.
+  - `docker_volumes` binds additional host files and directories read-only at their original paths, for example `[/etc/hccn.conf, /opt/vendor/runtime]`. The writable exception is `/var/log/npu`, mapped to `/usr/slog` for device logs. Existing hardware mounts retain their modes. A host library directory can hide system libraries in the image. Only request it with a verified host/image pairing.
+  - `docker_pd_volumes` has the same format and adds mounts only for disaggregated workers and their pools.
+  - `docker_memlock: unlimited` adds `--ulimit memlock=-1:-1`. The host runtime must allow this limit.
+  - `docker_ub: true` on 950DT adds `/etc/hccl_rootinfo.json`, `/etc/hixlep` and `/lib/route.conf` for deployments that use the [full UB configuration](https://docs.vllm.ai/projects/ascend/en/v0.32.0rc/tutorials/models/GLM5.2.html#4-installation). For automatic topology discovery, omit this setting and list only the required files in `docker_volumes` or `docker_pd_volumes`.
+
   - `base_args` replaces `model.base_args` for this variant; `extra_args` still appends. Use it when a backend needs a different launch baseline.
   - `install` overrides `model.install` per tab, with the same `false` or `{ command?, note? }` format. Used by the site, promoted variant JSON, and that variant's command renderings.
   - `supported_features` limits the inherited feature controls. Omit to inherit all; `[]` offers none. Required flags can still live in `base_args`.
@@ -528,7 +588,7 @@ Top-level keys, in this order:
   - `precision_hardware` (optional, variant-level) — overrides the default hardware constraint implied by `precision`, using `{ brand?, generation? }`. Use only for exceptional checkpoints whose runtime fallback expands compatibility beyond the stored format, such as NVFP4 weights that vLLM dequantizes to BF16 on Hopper.
   - `hub` (optional, variant-level) — a key in `taxonomy.yaml → model_hubs`, currently `huggingface` or `modelscope`. It selects the checkpoint link, download environment on every worker node, Docker cache mount, pip client install step when supported by the selected variant and hardware, and router fallbacks. Omitting it uses Hugging Face links and cache mounts without setting a download environment variable. Explicit `hub: huggingface` sets `VLLM_USE_MODELSCOPE=False` to override a recipe-level setting. `hub: modelscope` sets it to `True` process-wide, including external draft models and tokenizers, which must also be available from ModelScope. Dynamo and SMG fall back to vLLM Router for ModelScope until their tokenizer paths are verified.
     When a checkpoint is also published on ModelScope, offer it as its own variant rather than a link in the guide: copy the Hugging Face variant's `precision` and `vram_minimum_gb`, add `hub: modelscope`, and set `model_id` to the ModelScope repo whenever its org or name differs (WeVisOne-VL-4B is `tencent-community/WeVisOne-VL-4B` there); give it a `label` such as `BF16 · ModelScope`. Check the mirror holds the same files (sizes in `https://modelscope.cn/api/v1/models/<org>/<repo>/repo/files?Recursive=true`). The served model name follows the selected variant's `model_id`, so a client example in the guide that hard-codes one id must say which variant it is for.
-  - `supported_hardware` (optional, variant-level) — an eligibility allowlist of exact profile ids or `arch:<compute_arch>` selectors, where `compute_arch` is the GPU ISA recorded once in `taxonomy.yaml` (e.g. `sm90`, `sm100`, `sm103`, `sm107`, `sm120`, `gfx942`, `gfx950`). Eligibility is not a verified serving claim; only `meta.hardware.<id>: verified` makes that claim. Use an architecture selector only when the checkpoint and generated runtime path work across that ISA; combine it with exact ids for profiles that need special kernels, images, or topology. This lets a new same-ISA profile inherit eligible variants after its taxonomy entry is classified, without treating every Blackwell or AMD GPU as interchangeable. Omit the list when the precision constraint alone suffices. Keep exact ids for hardware-specific checkpoints or runtime paths, and use `meta.hardware.<id>: unsupported` only for a confirmed recipe-wide blocker. Restricted profiles still require an explicit `meta.hardware.<id>` declaration before they appear in the picker, including when selected through a URL.
+  - `supported_hardware` (optional, variant-level) — an eligibility allowlist of exact profile ids or `arch:<compute_arch>` selectors, where `compute_arch` is the GPU ISA recorded once in `taxonomy.yaml` (e.g. `sm90`, `sm100`, `sm103`, `sm107`, `sm120`, `gfx942`, `gfx950`). Eligibility is not a verified serving claim; only `meta.hardware.<id>: verified` makes that claim. Nor is leaving hardware out a claim that it fails: when no variant lists a whole brand, the page says the recipe has no configuration for it and doesn't know whether it works (`src/lib/recipe-coverage.js`). In a recipe an overlay source owns (vllm-ascend), the list limits only where the platform's own configuration applies: NVIDIA and AMD get a derived variant with vLLM's defaults instead (see [Recipes an overlay source owns](#recipes-an-overlay-source-owns)); set `meta.generic_variants: false` when the model doesn't run there. When you've confirmed a GPU fails, mark it `meta.hardware.<id>: unsupported` as well, so the pill reads "Not yet supported" instead. Use an architecture selector only when the checkpoint and generated runtime path work across that ISA; combine it with exact ids for profiles that need special kernels, images, or topology. This lets a new same-ISA profile inherit eligible variants after its taxonomy entry is classified, without treating every Blackwell or AMD GPU as interchangeable. Omit the list when the precision constraint alone suffices. Keep exact ids for hardware-specific checkpoints or runtime paths, and use `meta.hardware.<id>: unsupported` only for a confirmed recipe-wide blocker. Restricted profiles still require an explicit `meta.hardware.<id>` declaration before they appear in the picker, including when selected through a URL.
 - `compatible_strategies[]` — subset of the serving strategy ids. Dense models typically only get `single_node_tp` + `multi_node_tp`; MoE models can have every serving strategy. Membership doubles as the default support state per GPU: listed = supported on every hardware, unlisted = supported nowhere — `strategy_hardware` overrides either default per hardware, and a strategy granted `supported` there joins the offered set without being listed here (appended after the listed ones; helper `effectiveCompatibleStrategies` in `command-synthesis.js`). Do NOT list `kv_store_*_mooncake` ids here — KV-offload options (Simple + both Mooncake modes) are implicit on every non-omni recipe and feed the "KV Offload" row, not the Strategy row.
 - `strategy_min_gpus` (optional) — minimum GPUs a strategy needs **for this model**. Either a bare number (one bar for every strategy) or a map keyed by strategy id (`{ multi_node_dep: 16, multi_node_tp: 8 }`) so one parallelism can demand more than another — e.g. Kimi-K3 runs TP/TEP from 8 GPUs but needs 16 for DEP. The map takes a second, disjoint keyspace: an **exact GPU id** (`h100: 32`, or nested per-strategy `h100: { multi_node_dep: 32 }`) layering a hardware-conditional floor on top of the strategy bars, **highest wins**. Use it when one GPU needs a bigger cluster than the recipe baseline — K3's ~1.68 TB of weights fits 2 H200 nodes but needs 4 on H100, so `h100: 32`, which also drops `single_node_tp` from the H100 pill row for free (8 GPUs can't clear a 32-GPU bar). Only exact GPU ids are read, never generations: GPUs of one generation differ in VRAM, which is exactly what moves the floor. Opt-in and fail-open: absent = no floor, so existing recipes are unaffected. A multi-node strategy stays offered and *grows the node count* to meet its bar when picked (the Nodes row gains the count that first clears it, e.g. 4 on a 4-GPU NVL tray); a single-node strategy can't scale, so it drops out when the floor exceeds one node's GPUs. Applies to PD pools too, keyed by pool parallelism (`tp`/`tep`/`dep` → the matching `multi_node_*` entry) — each pool is sized to its own floor. Helpers: `minGpusForStrategy` / `nodesForStrategy` / `isStrategyReachable` in `command-synthesis.js`, shared by the builder and the JSON API. Distinct from the (currently unread) `hardware_match.min_gpus` in `strategies/*.yaml`, which is a per-strategy structural minimum rather than a per-recipe one.
 - `kv_cache_strategy_hardware` (optional) — per-strategy/per-GPU opt-OUT for the Mooncake pills: `{ <kv_store_id>: { <gpu_id>: unsupported } }`. Follows the repo's fail-open hardware convention: absent = assumed to work (pill enabled on any scalable GPU); `unsupported` disables the pill and makes the JSON API skip that strategy on that hardware. "Off" and "Simple" need no gating (Simple is defined once in `taxonomy.yaml → kv_offload`).
@@ -544,6 +604,49 @@ Top-level keys, in this order:
 - `notes` (optional) — `[{ title?, when, body }]`: configuration-specific guidance, shown in the command block (beside the hardware note, titles listed and bodies expandable) only while `when` matches the builder's selection. `when` is `{ hardware?, strategies?, variants?, features? }`, each a non-empty list: keys AND together, values within a key OR together; `hardware` takes the hardware-map keyspace (exact GPU id, generation, lowercase brand, `arch:<compute_arch>`), `features` matches while one of those features is on. `when` is required — a note that applies to every configuration belongs in `guide`. Use it for what a reader of *this* command needs (an env to add on MNNVL, why a flag is set on Blackwell), not for flags the builder should emit itself. Overlays may append notes only when `when.hardware` is non-empty and every selector is in the source's hardware scope. Identical notes are not duplicated.
 - `troubleshooting` (optional) — `[{ title, when?, body }]`: known issues, rendered in the **Troubleshooting** tab (beside Guide and Presets): entries whose `when` matches (or that have none) first, the rest folded under "Other configurations"; the tab gets a dot when a conditional entry matches. `title` is the symptom (an error message, "warmup too slow"), and becomes the anchor `#issue-<slug>`. The build rejects `when.variants` / `when.features` naming a variant or feature the recipe doesn't have. Helpers: `src/lib/recipe-context.js`.
 - `guide` — markdown string (`|`-block), rendered with `react-markdown` + `remark-gfm` + `rehype-slug`. Its `## ` sections follow the annotated example: Overview, Prerequisites (hardware and the vLLM version), Client Usage, and References (model card, vLLM support PR, upstream inference code, paper). The build warns when `## Prerequisites` or `## References` is missing.
+
+### Choosing variants by hardware
+
+Use `meta.supported_variants` to limit which checkpoints a hardware profile
+can serve. In the [example above](#annotated-example), H200 offers only
+`default` and B200 offers both checkpoints with `nvfp4` preselected.
+Adding a third variant leaves those two lists unchanged. Other profiles and
+recipes that omit the field keep their existing selection rules.
+
+- Use exact profile ids from `taxonomy.yaml`. Each list must contain one or
+  more distinct keys from the assembled recipe's `variants`. To disable a
+  profile entirely, set `meta.hardware.<id>` to `unsupported` and omit its list.
+- A single entry supplies the default. With multiple entries, set
+  `meta.default_variant` for that hardware. Any matching recommendation
+  must be in the list, even when inherited from a broader hardware key.
+- Each entry must satisfy the existing hardware, precision and memory
+  constraints, including `variants.<key>.supported_hardware`. Restricted
+  profiles still require `meta.hardware`. The default must have a runnable
+  serving configuration.
+- A preset's `variants` must be a subset of the hardware's list. Presets
+  without `variants` and Baseline follow the same limits. Explicit links
+  to excluded combinations keep the requested hardware and variant and
+  show an error. Dynamic JSON and Markdown return HTTP 422 without commands
+  for excluded variants and for presets unavailable on the selected hardware
+  or variant. Strategy and node-count conflicts follow the usual fallback
+  rules. Check `selection.adjusted` for a preset the renderer could not apply.
+- On a promoted checkpoint URL, an explicit `variant=default` always means
+  that checkpoint's `variants.default`. Omit `variant` to let hardware or
+  a preset choose among configurations of the same checkpoint.
+
+An overlay can add lists for profiles in its source's hardware scope.
+It can reference core and overlay variants. Repeating an identical list is
+allowed during migration. Changing an existing list fails the build.
+For example, a Huawei overlay can retain the core checkpoint on 950DT
+and limit 910C to a variant defined in the overlay.
+
+```yaml
+meta:
+  hardware: { ascend_950dt: supported, ascend_910c: supported }
+  supported_variants:
+    ascend_950dt: [default]
+    ascend_910c: [ascend_w8a8]
+```
 
 ### Reconfiguring a companion process
 
@@ -1326,7 +1429,9 @@ The object has exactly three required fields:
   `vllm bench serve`. The renderer supplies `--model`, `--host`, `--port`,
   `--endpoint`, `--backend` and `--dataset-name`. Do not repeat them in `args`
   (including `--flag=value` spellings); `--base-url` and dataset-name aliases
-  are reserved too. No arbitrary benchmark executable is accepted.
+  are reserved too. Set `--served-model-name` on the server, never in benchmark
+  `args`, so the verification request and benchmark use the same model name.
+  No arbitrary benchmark executable is accepted.
 
 The builder, static JSON renderings and query-based JSON/Markdown share one
 client renderer. Opt-in JSON renderings add
