@@ -1,3 +1,5 @@
 @import "../../src/app/globals.css";
 @source "../../src/components";
+@source "../../src/app";
+@source "../version-picker.jsx";
 @source "./";

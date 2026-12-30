@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import yaml from "js-yaml";
 import { loadRevision } from "../scripts/lib/release-policy.mjs";
 import { matchesSource, sourceVersions } from "../scripts/lib/source-versions.mjs";
 import { openHistory, buildHistory } from "./history.mjs";
@@ -28,8 +29,8 @@ fs.mkdirSync(root + "/data", { recursive: true });
 fs.mkdirSync("preview-pages/generated", { recursive: true });
 for (const id of inputs) {
   const release = id === "latest" ? null : loadRevision(catalog, id);
-  const historical = Object.hasOwn(history.revisions, id);
-  const cwd = historical ? history.cwd : process.cwd();
+  const historical = history.find(snapshot => snapshot.ids.includes(id));
+  const cwd = historical?.cwd ?? process.cwd();
   if (release && !historical) {
     // Only share the current client when its command code and vocabulary match.
     execFileSync("git", ["diff", "--exit-code", release.manifest.renderer, "--",
@@ -50,12 +51,15 @@ for (const id of inputs) {
   run("preview-pages/export-data.mjs", id);
   if (historical) fs.renameSync(path.join(cwd, root, "data", id), path.join(root, "data", id));
   const summary = JSON.parse(fs.readFileSync(path.join(cwd, "preview-pages/generated", id + ".json")));
+  const taxonomy = yaml.load(fs.readFileSync(path.join(env.RECIPES_CONTENT_DIR, "taxonomy.yaml"), "utf8"));
   const sources = release?.lock[id] || JSON.parse(fs.readFileSync("sources.lock.json")).latest;
   const manifest = { ...release?.manifest, id, sources, ...summary };
   write(`${root}/data/${id}/manifest.json`, manifest);
   revisions[id] = {
     version: manifest.version || "latest", count: summary.count, coverage: manifest.coverage,
     sourceVersion: id === "latest" || !!manifest.sourceVersion,
+    supportsAuto: !!taxonomy.frontends?.auto,
+    ...(release?.manifest.excluded.length && { excluded: release.manifest.excluded.map(id => id.toLowerCase()) }),
     core: sources.vllm, ascend: sources["vllm-ascend"],
     manifest: `${base}/data/${id}/manifest.json`, data: `${base}/data/${id}/${summary.file}`,
   };
@@ -66,4 +70,5 @@ for (const name of ["platform-logos", "providers", "vLLM-Full-Logo.png"]) {
 const directory = { preview: true, base, channels, revisions };
 write(root + "/versions.json", directory);
 write("preview-pages/generated/catalog.json", directory);
+execFileSync(process.execPath, ["preview-pages/postprocess.mjs"], { stdio: "inherit" });
 buildHistory(history);
